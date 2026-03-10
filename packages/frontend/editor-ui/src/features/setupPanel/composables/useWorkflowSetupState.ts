@@ -39,7 +39,14 @@ import { injectWorkflowDocumentStore } from '@/app/stores/workflowDocument.store
  * with trigger nodes getting their own dedicated cards (test button only).
  * @param nodes Optional sub-set of nodes to check (defaults to full workflow)
  */
-export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
+export const useWorkflowSetupState = (
+	nodes?: Ref<INodeUi[]>,
+	options?: {
+		/** Additional parameter names per node that should be shown in setup cards
+		 * (e.g., parameters with placeholder values from the AI builder). */
+		additionalParametersByNode?: Ref<Map<string, string[]>>;
+	},
+) => {
 	const workflowsStore = useWorkflowsStore();
 	const credentialsStore = useCredentialsStore();
 	const nodeTypesStore = useNodeTypesStore();
@@ -100,23 +107,32 @@ export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
 
 	/**
 	 * Combined map of node name → parameter names that should always be shown.
-	 * Merges synchronous resource locator detection with async template results.
+	 * Merges synchronous resource locator detection, async template results,
+	 * and any additional parameters (e.g., placeholder params from the builder).
 	 */
 	const templateParametersByNode = computed(() => {
 		const merged = new Map<string, string[]>();
+
+		const mergeInto = (source: Map<string, string[]>) => {
+			for (const [nodeName, params] of source) {
+				const existing = merged.get(nodeName);
+				if (existing) {
+					const combined = new Set([...existing, ...params]);
+					merged.set(nodeName, Array.from(combined));
+				} else {
+					merged.set(nodeName, [...params]);
+				}
+			}
+		};
 
 		for (const [nodeName, params] of resourceLocatorsByNode.value) {
 			merged.set(nodeName, [...params]);
 		}
 
-		for (const [nodeName, params] of templateMissingParams.value) {
-			const existing = merged.get(nodeName);
-			if (existing) {
-				const combined = new Set([...existing, ...params]);
-				merged.set(nodeName, Array.from(combined));
-			} else {
-				merged.set(nodeName, [...params]);
-			}
+		mergeInto(templateMissingParams.value);
+
+		if (options?.additionalParametersByNode?.value) {
+			mergeInto(options.additionalParametersByNode.value);
 		}
 
 		return merged;
@@ -137,8 +153,12 @@ export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
 		const paramNamesToCheck = new Set(templateParams);
 		const findUnfilled = (obj: Record<string, unknown>): boolean => {
 			for (const [key, value] of Object.entries(obj)) {
-				if (paramNamesToCheck.has(key) && isResourceLocatorValue(value) && !value.value) {
-					return true;
+				if (paramNamesToCheck.has(key)) {
+					if (isResourceLocatorValue(value)) {
+						if (!value.value) return true;
+					} else if (value === '' || value === null || value === undefined) {
+						return true;
+					}
 				}
 				if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
 					if (findUnfilled(value as Record<string, unknown>)) return true;
@@ -452,7 +472,7 @@ export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
 			result.push({
 				node,
 				parameterIssues,
-				templateParameterNames: templateParametersByNode.value.get(node.name),
+				additionalParameterNames: templateParametersByNode.value.get(node.name),
 				isTrigger,
 				isComplete: Object.keys(parameterIssues).length === 0 && !hasUnfilledTemplateParams(node),
 			});
@@ -561,9 +581,7 @@ export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
 					Object.keys(parameterIssues).length === 0 && !hasUnfilledTemplateParams(node);
 
 				const isComplete =
-					triggerComplete && !isAutoApplied
-						? parametersComplete
-						: credentialComplete && testPassed && parametersComplete && triggerComplete;
+					credentialComplete && testPassed && parametersComplete && triggerComplete;
 
 				result.push({
 					node,
@@ -572,7 +590,7 @@ export const useWorkflowSetupState = (nodes?: Ref<INodeUi[]>) => {
 					selectedCredentialId,
 					issues: issueMessages,
 					parameterIssues,
-					templateParameterNames: templateParametersByNode.value.get(node.name),
+					additionalParameterNames: templateParametersByNode.value.get(node.name),
 					isTrigger,
 					showCredentialPicker,
 					isComplete,
